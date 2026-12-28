@@ -36,6 +36,7 @@ import dev.piko.data.repository.isPlayableAudio
 import dev.piko.data.repository.isPlayableMedia
 import dev.piko.data.repository.isPlayableVideo
 import dev.piko.data.repository.isPreviewableImage
+import dev.piko.fork.telegram.canOpenImagePreview
 import dev.piko.data.repository.isReadableTextDocument
 import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.data.LocalLocation
@@ -443,7 +444,7 @@ internal fun buildDriveOperations(
                     ),
                 )
             }
-            if (file.isPreviewableImage() && file.previewImageCoverUrl().isNotBlank()) {
+            if (file.canOpenImagePreview()) {
                 add(
                     SheetAction(
                         Icons.Outlined.Image,

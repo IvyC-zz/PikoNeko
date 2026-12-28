@@ -89,6 +89,7 @@ fun MediampVideoPlayerScreen(
     initialFileName: String,
     initialLocalPath: String? = null,
     initialStartMillis: Long? = null,
+    playlistPageId: String? = null,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -121,7 +122,8 @@ fun MediampVideoPlayerScreen(
             initialLocalPath = initialLocalPath,
             initialStartMillis = initialStartMillis,
             resolveLocalPath = { fileId, hint ->
-                hint?.takeIf { isAndroidLocalPathPresent(context, it) }
+                hint?.takeIf { isAndroidLocalPathPresent(context, it) ||
+                    (dev.piko.shared.data.LocalLocation.isLocal(fileId) && dev.piko.fork.telegram.TelegramStreamUrl.isStreamUrl(it)) }
                     ?: completedDownloadPath(context, fileId)
                     ?: siblingVideos.find { it.id == fileId }?.let { app.downloadManager.findCompletedLocalPath(it) }
             },
@@ -198,8 +200,8 @@ fun MediampVideoPlayerScreen(
     var listenMode by rememberSaveable(initialFileId) { mutableStateOf(false) }
     val showListen = !state.isImage && (state.isAudioFile || listenMode)
 
-    LaunchedEffect(initialFileId) {
-        val siblings = driveRepo.siblingMedia(initialFileId)
+    LaunchedEffect(initialFileId, playlistPageId) {
+        val siblings = driveRepo.siblingMedia(initialFileId, playlistPageId)
         siblingVideos = siblings.videos
         state.playlist = playlistOf(siblingVideos, app.sessionManager, siblings.subtitles, currentFileId = initialFileId)
     }

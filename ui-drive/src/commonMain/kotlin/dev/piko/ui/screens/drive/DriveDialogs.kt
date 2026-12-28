@@ -32,7 +32,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.data.repository.PathBreadcrumb
-import dev.piko.data.repository.isPreviewableImage
+import dev.piko.fork.telegram.canOpenImagePreview
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.isDriveFolderId
 import dev.piko.shared.i18n.tr
@@ -59,7 +59,6 @@ import dev.piko.ui.components.UnsupportedNameDialog
 import dev.piko.ui.components.connectedToggleShapes
 import dev.piko.ui.components.driveNameHint
 import dev.piko.ui.components.isUnfixableDriveName
-import dev.piko.ui.components.previewImageCoverUrl
 import dev.piko.ui.components.submitDriveName
 import dev.piko.ui.theme.LocalAppearance
 import dev.piko.ui.theme.isEInk
@@ -234,7 +233,7 @@ internal fun DriveDialogHost(
         }
         is DriveDialog.ImagePreview -> {
             val previewables = remember(displayedFiles, dialog.initialFile) {
-                val peers = displayedFiles.filter { it.isPreviewableImage() && it.previewImageCoverUrl().isNotBlank() }
+                val peers = displayedFiles.filter(FileStat::canOpenImagePreview)
                 if (peers.any { it.id == dialog.initialFile.id }) peers else listOf(dialog.initialFile)
             }
             val startIndex = previewables.indexOfFirst { it.id == dialog.initialFile.id }.coerceAtLeast(0)
