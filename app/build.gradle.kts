@@ -213,6 +213,7 @@ dependencies {
     implementation(libs.coil.network.okhttp)
 
     testImplementation(libs.junit)
+    testImplementation(libs.ktor.client.mock) // 验证鉴权、分页与流式读取，不连接真实频道。
 
     // 冒烟测试：只验证必须在真实 Android 上才能观察的行为（播放链路、前台服务、Intent 路由、
     // Keystore、FileProvider、播放器手势）

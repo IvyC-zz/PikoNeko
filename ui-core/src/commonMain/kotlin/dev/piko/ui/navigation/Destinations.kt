@@ -59,6 +59,8 @@ sealed interface Screen : NavKey {
         val localPath: String? = null,
         /** 从这里开播，不查续播记录。 */
         val startMillis: Long? = null,
+        /** 打开条目的虚拟分页位置，不改变文件身份，不保存媒体链接。 */
+        val playlistPageId: String? = null,
     ) : Screen
 
     @Serializable

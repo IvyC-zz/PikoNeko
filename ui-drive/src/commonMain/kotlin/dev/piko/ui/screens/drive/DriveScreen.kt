@@ -67,7 +67,7 @@ import dev.piko.ui.components.showError
 import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.PaletteItem
 import dev.piko.ui.components.SheetAction
-import dev.piko.ui.components.previewImageCoverUrl
+import dev.piko.fork.telegram.canOpenImagePreview
 import dev.piko.ui.components.rememberDownloadLauncher
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.screens.instant.DiscardAddLinkLabel
@@ -612,7 +612,7 @@ fun DriveScreen(
             val latestRevealInDrive by rememberUpdatedState(onRevealInDrive)
             if (detachedImageViewer != null) {
                 { file ->
-                    val peers = displayedFiles.filter { it.isPreviewableImage() && it.previewImageCoverUrl().isNotBlank() }
+                    val peers = displayedFiles.filter(FileStat::canOpenImagePreview)
                     val images = if (peers.any { it.id == file.id }) peers else listOf(file)
                     val startIndex = images.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
                     val locateCallback: ((FileStat) -> Unit)? = if (file.isLocal || file.isImportPreview || ArchiveEntryId.isEntry(file.id)) {

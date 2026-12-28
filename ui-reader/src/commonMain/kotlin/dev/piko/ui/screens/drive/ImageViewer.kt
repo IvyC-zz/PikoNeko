@@ -112,6 +112,7 @@ import com.github.panpf.zoomimage.subsampling.TileState
 import dev.piko.download.DownloadStatus
 import dev.piko.shared.data.LeasedFile
 import dev.piko.shared.data.LocalLocation
+import dev.piko.fork.telegram.hasTelegramOriginal
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.state.driveItemName
 import dev.piko.ui.LocalPikoServices
@@ -790,6 +791,11 @@ private fun ZoomableImagePage(
         fullUrl = when {
             explicitLocalPath != null -> explicitLocalPath
             completedLocalPath != null -> completedLocalPath
+            // Android 频道缩略图不是原图；打开时用稳定 ID 重新取得短时原图地址。
+            file.hasTelegramOriginal ->
+                try { services.driveRepository.localMounts.resolve(file.id) }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: IllegalStateException) { null }
             LocalLocation.isLocal(file.id) -> file.thumbnailLink.takeIf { it.isNotBlank() }
             else -> services.driveRepository.originalImageUrl(file.id)
                 ?: services.mediaRepository.fetchDownloadUrl(file.id).getOrNull()

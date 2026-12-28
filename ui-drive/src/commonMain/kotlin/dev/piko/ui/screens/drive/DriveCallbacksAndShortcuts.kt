@@ -40,7 +40,7 @@ import dev.piko.data.repository.PathBreadcrumb
 import dev.piko.data.repository.isHtmlDocument
 import dev.piko.data.repository.isPlayableAudio
 import dev.piko.data.repository.isPlayableVideo
-import dev.piko.data.repository.isPreviewableImage
+import dev.piko.fork.telegram.canOpenImagePreview
 import dev.piko.data.repository.isReadableTextDocument
 import dev.piko.shared.data.ArchiveEntryId
 import dev.piko.shared.data.DriveLibrary
@@ -66,7 +66,6 @@ import dev.piko.ui.components.PaletteItem
 import dev.piko.ui.components.PanelAnchor
 import dev.piko.ui.components.PointerSource
 import dev.piko.ui.components.SheetAction
-import dev.piko.ui.components.previewImageCoverUrl
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.ShortcutModifier
 import dev.piko.ui.workbench.TaskSlot
@@ -128,7 +127,7 @@ internal fun rememberDriveItemCallbacks(
                 file,
                 if (latestIntents.galleryActive) emptyList() else currentFiles.filter { it.isPlayableAudio() && (!it.isImportPreview || it.hash.isNotBlank()) },
             )
-            file.isPreviewableImage() && file.previewImageCoverUrl().isNotBlank() -> latestEvents.onRequestImagePreview(file)
+            file.canOpenImagePreview() -> latestEvents.onRequestImagePreview(file)
             file.isReadableTextDocument() || file.isHtmlDocument() -> latestEvents.onOpenDocument(file)
             file.isLocal -> platform.localFiles.openExternally(file.params["local_path"].orEmpty(), false)
             else -> latestEvents.onRequestDownload(listOf(file), false)

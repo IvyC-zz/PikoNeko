@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity() {
                 initialFileName = screen.fileName,
                 initialLocalPath = screen.localPath,
                 initialStartMillis = screen.startMillis,
+                playlistPageId = screen.playlistPageId,
                 onBackClick = onClose,
             )
         }

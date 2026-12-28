@@ -1,7 +1,7 @@
 package dev.piko.ui.screens.player
 
 import dev.piko.data.auth.PikoUserPreferences
-import dev.piko.data.repository.DriveRepository
+import dev.piko.shared.data.DriveService
 import dev.piko.data.repository.isPlayableAudio
 import dev.piko.data.repository.isPlayableVideo
 import dev.piko.shared.media.player.PlaylistEntry
@@ -23,10 +23,10 @@ class SiblingMedia(val videos: List<FileStat>, val subtitles: List<FileStat>)
  *
  * 只在打开播放器时取一次：播放期间目录内容变了，也不该让播放列表在脚下重排。
  */
-suspend fun DriveRepository.siblingMedia(fileId: String): SiblingMedia {
-    val known = knownFile(fileId)
-    val detail = if (known == null) getFileDetail(fileId).getOrNull() else null
-    val parentId = known?.parentId
+suspend fun DriveService.siblingMedia(fileId: String, playlistPageId: String? = null): SiblingMedia {
+    val known = if (playlistPageId == null) knownFile(fileId) else null
+    val detail = if (known == null && playlistPageId == null) getFileDetail(fileId).getOrNull() else null
+    val parentId = playlistPageId ?: known?.parentId
         ?: locateFolder(fileId).getOrNull()?.lastOrNull()?.id
         ?: detail?.parentId
         ?: return SiblingMedia(emptyList(), emptyList())

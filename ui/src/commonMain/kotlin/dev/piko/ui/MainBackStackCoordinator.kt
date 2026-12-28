@@ -22,6 +22,7 @@ import dev.piko.data.repository.isPlayableVideo
 import dev.piko.data.repository.isPreviewableImage
 import dev.piko.download.DownloadStatus
 import dev.piko.shared.data.DriveLibrary
+import dev.piko.fork.telegram.telegramPlaylistPageId
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.PikoPathBreadcrumb
 import dev.piko.shared.i18n.tr
@@ -153,7 +154,7 @@ internal class MainBackStackCoordinator(
             return
         }
         when (videoPlayer) {
-            is VideoPlayerHost.InApp -> backStack.add(Screen.VideoPlayer(file.id, file.name, localPath, startMillis))
+            is VideoPlayerHost.InApp -> backStack.add(Screen.VideoPlayer(file.id, file.name, localPath, startMillis, file.telegramPlaylistPageId))
             is VideoPlayerHost.Detached -> videoPlayer.open(VideoPlayerRequest(file.id, file.name, localPath, playlist, startMillis))
         }
     }
