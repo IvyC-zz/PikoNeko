@@ -34,6 +34,7 @@ object TelegramMountKey {
     private val profile = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     private val channel = Regex("-?[0-9]{1,20}")
 
+    /** 本机凭据槽位与频道必须一起传递；频道号本身不具备授权能力。 */
     data class Binding(val profileId: String, val channelId: String)
 
     /** 生成可持久化的绑定根，拒绝将配置凭据放入 URI。 */
@@ -60,15 +61,28 @@ object TelegramStreamUrl {
     private val content = Regex("/api/v1/channels/-?[0-9]{1,20}/media/[A-Za-z0-9._*%~-]+/content")
     private val ticket = Regex("ticket=[A-Za-z0-9_-]{16,512}")
 
+    /** 登记与播放按段校验同一前缀，避免重复捕获组在多段路径上递归耗尽栈。 */
+    internal fun validBasePath(path: String): Boolean {
+        if (path.isEmpty()) return true
+        if (path.length > 2048 || !path.startsWith('/')) return false
+        return path.substring(1).splitToSequence('/').all(baseSegment::matches)
+    }
+
+    /** 仅校验链接形态；领取票据时还必须与该挂载的来源、媒体和有效期比对。 */
+    internal fun parseTicket(path: String): URI {
+        require(path.length <= 8192)
+        val uri = URI.create(path)
+        require(uri.scheme.equals("https", true) && uri.host != null && uri.rawUserInfo == null && uri.rawFragment == null)
+        require(uri.port == -1 || uri.port in 1..65535)
+        require(ticket.matches(uri.rawQuery.orEmpty()))
+        return uri
+    }
+
     /** 识别播放器可接收的内容票据格式；发票时网关客户端另行核对来源、范围与有效期。 */
     fun isStreamUrl(path: String?): Boolean {
-        if (path == null || path.length > 8192) return false
-        val uri = runCatching { URI(path) }.getOrNull() ?: return false
-        if (uri.scheme != "https" || uri.host == null || uri.rawUserInfo != null || uri.rawFragment != null) return false
-        if (uri.port != -1 && uri.port !in 1..65535 || !ticket.matches(uri.rawQuery.orEmpty())) return false
-        val raw = uri.rawPath.orEmpty()
+        if (path == null) return false
+        val raw = try { parseTicket(path).rawPath } catch (_: IllegalArgumentException) { return false }
         val start = raw.lastIndexOf("/api/v1/channels/")
-        if (start < 0 || !content.matches(raw.substring(start))) return false
-        return start == 0 || raw.substring(1, start).split('/').all(baseSegment::matches)
+        return start >= 0 && validBasePath(raw.substring(0, start)) && content.matches(raw.substring(start))
     }
 }
