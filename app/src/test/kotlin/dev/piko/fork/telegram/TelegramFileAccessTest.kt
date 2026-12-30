@@ -12,12 +12,17 @@ import dev.piko.ui.screens.player.siblingMedia
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
+/** 用受控目录和网关检查跨页、跨挂载和切换账号时的读取行为。 */
 class TelegramFileAccessTest {
     private val profile = "50a809b2-4e61-4abc-8577-e20d56857770"
     private val other = "50a809b2-4e61-4abc-8577-e20d56857771"
@@ -109,18 +114,12 @@ class TelegramFileAccessTest {
         val opened = second.first()
         val cloud = FileStat(id = "cloud-video", parentId = "folder", name = "cloud.mp4")
         val requests = mutableListOf<String>()
-        val drive = object : DriveService by PikoDriveRepository(object : PikoClientProvider {
-            override val currentClient = MutableStateFlow<PikPakClient?>(null)
-        }) {
-            override fun knownFile(fileId: String) = if (fileId == cloud.id) cloud else opened
-            override fun cachedBrowsable(folderId: String, sortOrder: PikoFileSortOrder): List<FileStat>? = null
-            override suspend fun listBrowsable(parentId: String, sortOrder: PikoFileSortOrder): Result<List<FileStat>> {
-                requests += parentId
-                return Result.success(when (parentId) {
-                    page.id -> access.list(mount, page)
-                    cloud.parentId -> listOf(cloud)
-                    else -> first
-                })
+        val drive = playlistDrive(opened, cloud) { parentId ->
+            requests += parentId
+            when (parentId) {
+                page.id -> access.list(mount, page)
+                cloud.parentId -> listOf(cloud)
+                else -> first
             }
         }
         val siblings = drive.siblingMedia(opened.id, opened.telegramPlaylistPageId)
@@ -131,6 +130,17 @@ class TelegramFileAccessTest {
         assertNull(cloud.telegramPlaylistPageId)
         assertEquals(listOf(cloud), drive.siblingMedia(cloud.id).videos)
         assertEquals(listOf(page.id, cloud.parentId), requests)
+    }
+
+    private fun playlistDrive(opened: FileStat, cloud: FileStat, listPage: suspend (String) -> List<FileStat>): DriveService {
+        val provider = object : PikoClientProvider {
+            override val currentClient = MutableStateFlow<PikPakClient?>(null)
+        }
+        return object : DriveService by PikoDriveRepository(provider) {
+            override fun knownFile(fileId: String) = if (fileId == cloud.id) cloud else opened
+            override fun cachedBrowsable(folderId: String, sortOrder: PikoFileSortOrder): List<FileStat>? = null
+            override suspend fun listBrowsable(parentId: String, sortOrder: PikoFileSortOrder) = Result.success(listPage(parentId))
+        }
     }
 
     /** 更换挂载与重复播放不能命中旧配置或旧票据。 */
@@ -180,9 +190,35 @@ class TelegramFileAccessTest {
         assertTrue(gateway.calls.isEmpty())
     }
 
+    /** 切号后旧请求应被取消；不能让旧目录结果返回，也不能取消调用者或新请求。 */
+    @Test fun accountSwitchCancelsOnlyPendingReads() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<TelegramPage>()
+        val slow = object : TelegramGateway by gateway {
+            override suspend fun children(profileId: String, channelId: String, nodeId: String, cursor: String?, limit: Int): TelegramPage {
+                started.complete(Unit)
+                return response.await()
+            }
+        }
+        val router = TelegramMountAccess(access, TelegramFileAccess(slow))
+        val caller = async {
+            try {
+                router.list(mount, mount.location)
+                fail("切换账号后仍返回旧目录")
+            } catch (_: CancellationException) {
+                assertTrue("只能取消读取，不能取消调用方", isActive)
+            }
+        }
+        withTimeout(5_000) { started.await() }
+        router.cancelPending()
+        withTimeout(5_000) { caller.await() }
+        response.complete(TelegramPage(listOf(image)))
+        assertEquals(image.name, router.list(mount, mount.location).single().name)
+    }
+
     /** 同时列两个同频道号的挂载，网络返回交错后也不能串用槽位或节点。 */
     @Test fun concurrentMountsKeepIndependentIdentities() = runBlocking {
-        val bothListed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val bothListed = CompletableDeferred<Unit>()
         val starts = java.util.concurrent.atomic.AtomicInteger()
         val interleaved = object : TelegramGateway by gateway {
             override suspend fun children(profileId: String, channelId: String, nodeId: String, cursor: String?, limit: Int): TelegramPage {
@@ -197,7 +233,7 @@ class TelegramFileAccessTest {
         }
         val resolver = TelegramFileAccess(interleaved)
         val second = mount.copy(mountId = "second", localRootUriOrPath = TelegramMountKey.rootOf(other, channel))
-        kotlinx.coroutines.withTimeout(5_000) {
+        withTimeout(5_000) {
             val requests = listOf(mount, second).map { current ->
                 async(kotlinx.coroutines.Dispatchers.Default) {
                     val file = resolver.list(current, current.location).single()
@@ -212,6 +248,9 @@ class TelegramFileAccessTest {
     @Test fun `stream hints accept only HTTPS scoped content ticket shape`() {
         val url = "https://gw.test/base/api/v1/channels/-123/media/season%3A2/content?ticket=ABCDabcd_1234-5678"
         assertTrue(TelegramStreamUrl.isStreamUrl(url))
+        // 重复短路径段也必须有界处理，不能让正则递归耗尽线程栈。
+        assertTrue(TelegramStreamUrl.isStreamUrl(url.replace("/base", "/a".repeat(1000))))
+        assertFalse(TelegramStreamUrl.isStreamUrl(url.replace("/base", "/a".repeat(3500))))
         for (bad in listOf(null, "/sdcard/a.mkv", "content://a/tree", url.replace("https:", "http:"),
             url.replace("ticket=", "token="), url.replace("/content?", "/thumbnail?"), "$url&token=secret",
             "$url#part", url.replace("gw.test", "secret@gw.test"), "https://gw.test/video")) {

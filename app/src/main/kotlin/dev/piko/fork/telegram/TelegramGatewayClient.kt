@@ -28,6 +28,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
 
 /** 登记成功后绑定本机配置的频道标识与显示名。 */
 data class TelegramMountInfo(val profileId: String, val channelId: String, val title: String)
@@ -41,6 +43,7 @@ class TelegramGatewayClient private constructor(
     private val http: HttpClient,
     private val nowSeconds: () -> Long,
 ) : TelegramGateway, AutoCloseable {
+    /** 生产客户端不跟随重定向或自动重试，避免向其他来源转发长期凭据。 */
     constructor(settings: TelegramGatewaySettings) : this(settings.profiles, HttpClient(OkHttp) {
         followRedirects = false
         engine { config { followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false) } }
@@ -54,13 +57,18 @@ class TelegramGatewayClient private constructor(
     suspend fun addMount(config: TelegramGatewayConfig, channel: String): TelegramMountInfo = call {
         val base = base(config.baseUrl)
         if (!BEARER.matches(config.token)) throw TelegramGatewayException("请填写有效的 Telegram 网关访问令牌")
-        require(channel.isNotBlank() && channel.length <= 2048)
+        val requested = channel.trim()
+        require(requested.isNotEmpty() && requested.length <= 2048)
         val result = http.preparePost("$base/api/v1/mounts") {
-            auth(config); contentType(ContentType.Application.Json)
-            setBody(json.encodeToString(MountRequest.serializer(), MountRequest(channel.trim())))
+            auth(config)
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(MountRequest.serializer(), MountRequest(requested)))
         }.json<MountResponse>(16 * 1024)
         require(CHANNEL.matches(result.channelId) && result.title.isNotBlank() && result.title.length <= 512)
-        val id = withContext(Dispatchers.IO) { profiles.create(TelegramProfile(result.channelId, TelegramGatewayConfig(base, config.token))) }
+        // 只有用户名需要网关解析，数字 ID 不允许被替换后写入 Keystore 槽位。
+        require(requested.startsWith('@') || result.channelId == requested)
+        val profile = TelegramProfile(result.channelId, TelegramGatewayConfig(base, config.token))
+        val id = withContext(Dispatchers.IO) { profiles.create(profile) }
         TelegramMountInfo(id, result.channelId, result.title)
     }
 
@@ -69,7 +77,9 @@ class TelegramGatewayClient private constructor(
         val config = config(profileId, channelId)
         require(limit in 1..100 && (cursor == null || validCursor(cursor)))
         val page = http.prepareGet("${channelBase(config, channelId)}/fs/${segment(nodeId)}/children") {
-            auth(config); parameter("limit", limit); cursor?.let { parameter("cursor", it) }
+            auth(config)
+            parameter("limit", limit)
+            cursor?.let { parameter("cursor", it) }
         }.json<PageDto>(512 * 1024)
         require(page.items.size <= limit && (page.nextCursor == null || validCursor(page.nextCursor)))
         TelegramPage(page.items.map { it.entry(config, channelId) }, page.nextCursor)
@@ -80,7 +90,8 @@ class TelegramGatewayClient private constructor(
         val config = config(profileId, channelId)
         try {
             val dto = http.prepareGet("${channelBase(config, channelId)}/fs/${segment(nodeId)}") { auth(config) }.json<EntryDto>(16 * 1024)
-            require(dto.id == nodeId); dto.entry(config, channelId)
+            require(dto.id == nodeId)
+            dto.entry(config, channelId)
         } catch (error: TelegramGatewayException) {
             if (error.status == 404) null else throw error
         }
@@ -97,9 +108,11 @@ class TelegramGatewayClient private constructor(
     override suspend fun readBytes(profileId: String, channelId: String, mediaId: String, maxBytes: Int): Pair<ByteArray, Long> = call {
         require(maxBytes > 0)
         val config = config(profileId, channelId)
-        val limit = minOf(maxBytes, 16 * 1024 * 1024)
+        val limit = minOf(maxBytes, MAX_PREFIX_BYTES)
         http.prepareGet("${mediaBase(config, channelId, mediaId)}/content") {
-            auth(config); header(HttpHeaders.Range, "bytes=0-${limit - 1}"); header(HttpHeaders.AcceptEncoding, "identity")
+            auth(config)
+            header(HttpHeaders.Range, "bytes=0-${limit - 1}")
+            header(HttpHeaders.AcceptEncoding, "identity")
         }.execute { it.rangeBytes(limit) }
     }
 
@@ -110,10 +123,12 @@ class TelegramGatewayClient private constructor(
         val length = headers[HttpHeaders.ContentLength]?.let { it.toLong().also { n -> require(n >= 0) } }
         if (status.value == 206) {
             val range = RANGE.matchEntire(headers[HttpHeaders.ContentRange].orEmpty()) ?: invalid()
-            val end = range.groupValues[1].toLong(); val total = range.groupValues[2].toLong()
-            require(end in 0L until limit.toLong() && end < total && (length == null || length == end + 1))
-            val bytes = prefix(end.toInt() + 2)
-            require(bytes.size.toLong() == end + 1)
+            val end = range.groupValues[1].toLong()
+            val total = range.groupValues[2].toLong()
+            val expected = minOf(limit.toLong(), total)
+            require(end == expected - 1 && (length == null || length == expected))
+            val bytes = prefix(expected.toInt() + 1)
+            require(bytes.size.toLong() == expected)
             return bytes to total
         }
         // 网关忽略 Range 且未给出长度时多读一字节；若已截断则无法返回真实总长。
@@ -133,7 +148,9 @@ class TelegramGatewayClient private constructor(
     }
 
     private suspend fun HttpResponse.prefix(n: Int): ByteArray {
-        val channel = bodyAsChannel(); val buffer = ByteArray(minOf(8192, n)); val out = ByteArrayOutputStream(buffer.size)
+        val channel = bodyAsChannel()
+        val buffer = ByteArray(minOf(8192, n))
+        val out = ByteArrayOutputStream(buffer.size)
         while (out.size() < n) {
             val read = channel.readAvailable(buffer, 0, minOf(buffer.size, n - out.size()))
             if (read < 0) break
@@ -145,7 +162,10 @@ class TelegramGatewayClient private constructor(
     private fun EntryDto.entry(config: TelegramGatewayConfig, channelId: String): TelegramEntry {
         segment(id)
         require(name.isNotBlank() && name.length <= 2048 && kind in setOf("folder", "file") && (size == null || size >= 0))
-        val thumbnail = thumbnailTicket?.let { runCatching { ticketUrl(it, config, channelId, id, thumbnail = true) }.getOrNull() }
+        // 缩略图非必需，单独解码。损坏或过期时仍允许按稳定 ID 打开原图。
+        val thumbnail = try {
+            thumbnailTicket?.let { ticketUrl(json.decodeFromJsonElement<Ticket>(it), config, channelId, id, thumbnail = true) }
+        } catch (_: IllegalArgumentException) { null }
         return TelegramEntry(id, name, kind == "folder", size, mimeType, thumbnail)
     }
 
@@ -154,11 +174,10 @@ class TelegramGatewayClient private constructor(
         require(ticket.expiresAt > now && ticket.expiresAt <= now + 300 && ticket.channelId == channelId && ticket.mediaId == id)
         require(ticket.scope == if (thumbnail) "thumbnail" else "read")
         val expected = URI(mediaBase(config, channelId, id) + if (thumbnail) "/thumbnail" else "/content")
-        val uri = URI(ticket.url)
-        require(uri.scheme.equals("https", true) && expected.host.equals(uri.host, true) && port(uri) == port(expected))
-        require(uri.rawUserInfo == null && uri.rawFragment == null && uri.rawPath == expected.rawPath && TICKET.matches(uri.rawQuery.orEmpty()))
+        val uri = TelegramStreamUrl.parseTicket(ticket.url)
+        require(expected.host.equals(uri.host, true) && port(uri) == port(expected) && uri.rawPath == expected.rawPath)
         require(!uri.rawQuery.substringAfter('=').contains(config.token))
-        // Reconstruct from our own canonical origin/path; only the bounded opaque capability comes from the response.
+        // 只取已校验的票据，地址和路径始终从本地绑定重建。
         return "$expected?${uri.rawQuery}"
     }
 
@@ -169,9 +188,10 @@ class TelegramGatewayClient private constructor(
     }
 
     private fun base(value: String): String = try {
-        val uri = URI(value.trim()); val path = uri.rawPath.orEmpty().trimEnd('/')
+        val uri = URI(value.trim())
+        val path = uri.rawPath.orEmpty().trimEnd('/')
         require(value.length <= 2048 && uri.scheme.equals("https", true) && !uri.host.isNullOrEmpty() && port(uri) in 1..65535)
-        require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null && BASE_PATH.matches(path))
+        require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null && TelegramStreamUrl.validBasePath(path))
         URI("https", null, uri.host, uri.port, path, null, null).toASCIIString()
     } catch (_: Exception) { throw TelegramGatewayException("网关地址必须为不含用户信息、查询参数和片段的 HTTPS 地址") }
 
@@ -202,17 +222,16 @@ class TelegramGatewayClient private constructor(
 
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
-        val BASE_PATH = Regex("(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*")
+        const val MAX_PREFIX_BYTES = 16 * 1024 * 1024
         val CHANNEL = Regex("-?[0-9]{1,19}")
         val BEARER = Regex("[A-Za-z0-9._~+/-]{1,4096}={0,2}")
         val RANGE = Regex("bytes 0-([0-9]{1,19})/([0-9]{1,19})")
-        val TICKET = Regex("ticket=[A-Za-z0-9_-]{16,512}")
     }
 }
 
 @Serializable private data class MountRequest(val channel: String)
 @Serializable private data class MountResponse(val channelId: String, val title: String)
 @Serializable private data class PageDto(val items: List<EntryDto>, val nextCursor: String? = null)
-@Serializable private data class EntryDto(val id: String, val name: String, val kind: String, val size: Long? = null,
-    val mimeType: String? = null, val thumbnailTicket: Ticket? = null)
+@Serializable private class EntryDto(val id: String, val name: String, val kind: String, val size: Long? = null,
+    val mimeType: String? = null, val thumbnailTicket: JsonElement? = null)
 @Serializable private class Ticket(val url: String, val channelId: String, val mediaId: String, val scope: String, val expiresAt: Long)

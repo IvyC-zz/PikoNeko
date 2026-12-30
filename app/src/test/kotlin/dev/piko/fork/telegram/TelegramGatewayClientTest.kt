@@ -12,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
+/** 在真实 HTTP 客户端与内存配置之间验证传输契约，不使用设备密钥或在线账号。 */
 class TelegramGatewayClientTest {
     private val channel = "-100"
     private val bearer = java.util.UUID.randomUUID().toString()
@@ -50,6 +51,17 @@ class TelegramGatewayClientTest {
             rejected { gateway.stat("id", "other", "node") }
         }
         Unit
+    }
+
+    /** 数字频道必须原样回传；错误响应即使为 200，也不应创建任何凭据槽位。 */
+    @Test fun mismatchedChannelIsRejectedBeforeSavingProfile() = runBlocking {
+        val slots = Profiles(TelegramProfile(channel, config))
+        client(slots) { respond("""{"channelId":"-200","title":"channel"}""") }.use { gateway ->
+            rejected { gateway.addMount(config, " $channel ") }
+            assertTrue(slots.saved.isEmpty())
+            assertEquals("-200", gateway.addMount(config, "@channel").channelId)
+            assertEquals(1, slots.saved.size)
+        }
     }
 
     /** 登记多个网关后旧 profile 仍命中原网关；游标和 Authorization 各在自己的字段。 */
@@ -107,6 +119,32 @@ class TelegramGatewayClientTest {
         for (body in listOf(tooMany, """{"items":[],"nextCursor":"${"a".repeat(1025)}"}""", " ".repeat(512 * 1024) + "{\"items\":[]}")) {
             client { respond(body) }.use { g -> rejected { g.children("id", channel, "node", null, 1) } }
         }
+    }
+
+    /** 局部响应不应把中途截断的前缀交给预览器；真的短文件可以读到末尾。 */
+    @Test fun partialRangeMustCoverRequestedPrefixOrEndOfFile() = runBlocking {
+        fun range(total: Long) = headersOf(HttpHeaders.ContentRange, "bytes 0-1/$total")
+        client { respond("ab", HttpStatusCode.PartialContent, range(9)) }.use { gateway ->
+            rejected { gateway.readBytes("id", channel, "a/b", 3) }
+        }
+        client { respond("ab", HttpStatusCode.PartialContent, range(2)) }.use { gateway ->
+            val (bytes, size) = gateway.readBytes("id", channel, "a/b", 3)
+            assertEquals(2L, size)
+            assertEquals("ab", bytes.decodeToString())
+        }
+    }
+
+    /** 非法可选缩略图只能降级该条目，不影响同页其余文件或原图入口。 */
+    @Test fun incompleteThumbnailDoesNotInvalidateWholePage() = runBlocking {
+        val items = """[{"id":"one","name":"1.jpg","kind":"file","thumbnailTicket":{}},
+            {"id":"two","name":"2.jpg","kind":"file"}]"""
+        client { respond("""{"items":$items}""") }.use { gateway ->
+            val page = gateway.children("id", channel, channel, null, 2)
+            assertEquals(listOf("one", "two"), page.items.map { it.id })
+            assertTrue(page.items.all { it.thumbnailUrl == null })
+        }
+        client { respond("{}") }.use { gateway -> rejected { gateway.playbackUrl("id", channel, "a/b") } }
+        Unit
     }
 
     /** 206 验证范围；200 对已知与未知长度均截断；未知长度恰好读满时不误判。 */
